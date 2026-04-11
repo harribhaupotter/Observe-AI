@@ -1,0 +1,41 @@
+name: ObservaAI PR Analysis
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: write
+
+jobs:
+  observaai:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip requests
+
+      - name: Run ObservaAI PR analysis
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_BASE: ${{ vars.GEMINI_API_BASE }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          OBSERVA_SERVICE_NAME: ${{ vars.OBSERVA_SERVICE_NAME }}
+          OBSERVA_DEFAULT_METRIC_PREFIX: ${{ vars.OBSERVA_DEFAULT_METRIC_PREFIX }}
+          OBSERVA_TEAM_TAGS: ${{ vars.OBSERVA_TEAM_TAGS }}
+          OBSERVA_MAX_INLINE_COMMENTS: ${{ vars.OBSERVA_MAX_INLINE_COMMENTS }}
+        run: |
+          python observaai/ci/pr_analysis.py \
+            --repo "${{ github.repository }}" \
+            --pr "${{ github.event.pull_request.number }}" \
+            --event "${{ github.event_path }}"

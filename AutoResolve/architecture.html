@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AutoResolve — Architecture</title>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0f172a;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      padding: 1.5rem;
+    }
+    h1 {
+      font-size: 1.4rem;
+      font-weight: 700;
+      background: linear-gradient(135deg, #38bdf8, #818cf8, #f472b6);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+      margin-bottom: 1rem;
+      text-align: center;
+      letter-spacing: -0.3px;
+    }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 0.75rem;
+      padding: 1.25rem 1.5rem;
+      max-width: 960px;
+      width: 100%;
+      overflow-x: auto;
+    }
+    .mermaid { display: flex; justify-content: center; }
+    .mermaid svg { max-width: 100%; height: auto; }
+  </style>
+</head>
+<body>
+  <h1>AutoResolve — Technical Architecture</h1>
+  <div class="card">
+    <div class="mermaid">
+flowchart LR
+    A["☁️ Alert\nGrafana / Prometheus\nKubernetes / Datadog"]
+    B["⚙️ FastAPI\nPOST /api/v1/incidents/"]
+    C[("🗄️ PostgreSQL\nincidents")]
+    D["🤖 AI Analysis\nBackgroundTask"]
+    E["🔍 Triage\nPod logs · metrics"]
+    F{"Strategy\nRouter"}
+    G["📈 Scale\nDeployment"]
+    H["🔄 Restart\nPod"]
+    I["🗑️ Cleanup\nDisk Logs"]
+    J["🔀 Fallback\nService"]
+    K["🚨 Escalate\nSlack Oncall"]
+    L["✅ Verify\nFix kubectl check"]
+    M["🧠 Gemini LLM\nRCA Summary"]
+    N[("🗄️ PostgreSQL\nai_analysis")]
+    O["🖥️ Next.js UI\nReal-time Dashboard"]
+
+    A -->|"POST payload"| B
+    B --> C
+    B -->|"async enqueue"| D
+    D --> E
+    E --> F
+    F -->|"cpu > 80%"| G
+    F -->|"OOMKilled"| H
+    F -->|"disk > 85%"| I
+    F -->|"error > 10%"| J
+    F -->|"attempts ≥ 3"| K
+    G & H & I & J & K --> L
+    L --> M
+    M --> N
+    N -->|"SSE stream + poll"| O
+
+    style A fill:#dbeafe,stroke:#3b82f6,color:#1e3a8a
+    style B fill:#dcfce7,stroke:#22c55e,color:#14532d
+    style C fill:#ede9fe,stroke:#8b5cf6,color:#3b0764
+    style D fill:#dcfce7,stroke:#22c55e,color:#14532d
+    style E fill:#dcfce7,stroke:#22c55e,color:#14532d
+    style F fill:#fef9c3,stroke:#eab308,color:#713f12
+    style G fill:#fef9c3,stroke:#eab308,color:#713f12
+    style H fill:#fef9c3,stroke:#eab308,color:#713f12
+    style I fill:#fef9c3,stroke:#eab308,color:#713f12
+    style J fill:#fef9c3,stroke:#eab308,color:#713f12
+    style K fill:#fef9c3,stroke:#eab308,color:#713f12
+    style L fill:#d1fae5,stroke:#10b981,color:#064e3b
+    style M fill:#dbeafe,stroke:#3b82f6,color:#1e3a8a
+    style N fill:#ede9fe,stroke:#8b5cf6,color:#3b0764
+    style O fill:#fce7f3,stroke:#ec4899,color:#831843
+    </div>
+  </div>
+
+  <script>
+    mermaid.initialize({
+      startOnLoad: true,
+      theme: 'default',
+      flowchart: { curve: 'basis', padding: 16, nodeSpacing: 40, rankSpacing: 50, useMaxWidth: false },
+      themeVariables: {
+        fontSize: '13px',
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+        lineColor: '#64748b',
+        edgeLabelBackground: '#f8fafc',
+      }
+    });
+  </script>
+</body>
+</html>

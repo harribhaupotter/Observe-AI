@@ -1,0 +1,100 @@
+name: PR Review RAG Agent
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pr-review-rag-agent
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Restore embedding index cache
+        uses: actions/cache@v4
+        with:
+          path: .review_agent/index
+          key: ${{ runner.os }}-pr-review-rag-agent-index-${{ hashFiles('**/*.py', '**/*.md', '**/*.toml', '**/*.yml', '**/*.yaml', '**/*.json') }}
+          restore-keys: |
+            ${{ runner.os }}-pr-review-rag-agent-index-
+
+      - name: Install dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -e '.[dev]'
+
+      - name: Run lint, type checks, and tests
+        run: |
+          .venv/bin/ruff check .
+          .venv/bin/ruff format --check .
+          .venv/bin/mypy
+          .venv/bin/pytest -q
+
+      - name: Determine AI review availability
+        id: review_prereq
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          can_review=true
+          reason=""
+
+          if [ "${{ github.event.pull_request.head.repo.fork }}" = "true" ]; then
+            can_review=false
+            reason="Skipping AI review for forked pull requests because repository secrets are unavailable."
+          elif [ -z "$GEMINI_API_KEY" ]; then
+            can_review=false
+            reason="Skipping AI review because GEMINI_API_KEY is not configured."
+          fi
+
+          echo "can_review=$can_review" >> "$GITHUB_OUTPUT"
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+
+      - name: Review pull request
+        id: review_run
+        if: steps.review_prereq.outputs.can_review == 'true'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_BASE: ${{ vars.GEMINI_API_BASE }}
+          GEMINI_EMBEDDING_MODEL: ${{ vars.GEMINI_EMBEDDING_MODEL }}
+          GEMINI_CHAT_MODEL: ${{ vars.GEMINI_CHAT_MODEL }}
+        run: |
+          .venv/bin/review-agent \
+            --repo-root .. \
+            review \
+            --repo-owner "${{ github.repository_owner }}" \
+            --repo-name "${{ github.event.repository.name }}" \
+            --pr-number "${{ github.event.pull_request.number }}" \
+            --post-comments
+
+      - name: Report AI review failure
+        if: steps.review_prereq.outputs.can_review == 'true' && steps.review_run.outcome != 'success'
+        run: |
+          echo "AI review failed, but this does not fail the PR validation job."
+          echo "Check GEMINI_API_KEY, GEMINI_API_BASE, GEMINI_EMBEDDING_MODEL, and GEMINI_CHAT_MODEL."
+
+      - name: Report skipped AI review
+        if: steps.review_prereq.outputs.can_review != 'true'
+        run: echo "${{ steps.review_prereq.outputs.reason }}"

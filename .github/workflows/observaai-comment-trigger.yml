@@ -1,0 +1,52 @@
+name: ObservaAI Comment Commands
+
+on:
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  observaai-comment:
+    if: github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip requests
+
+      - name: Run ObservaAI comment command
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_BASE: ${{ vars.GEMINI_API_BASE }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          GRAFANA_URL: ${{ vars.GRAFANA_URL }}
+          GRAFANA_TOKEN: ${{ secrets.GRAFANA_TOKEN }}
+          GRAFANA_DATASOURCE_UID: ${{ vars.GRAFANA_DATASOURCE_UID }}
+          OBSERVA_SERVICE_NAME: ${{ vars.OBSERVA_SERVICE_NAME }}
+          OBSERVA_DEFAULT_METRIC_PREFIX: ${{ vars.OBSERVA_DEFAULT_METRIC_PREFIX }}
+          OBSERVA_TEAM_TAGS: ${{ vars.OBSERVA_TEAM_TAGS }}
+        run: |
+          python observaai/ci/pr_analysis.py \
+            --repo "${{ github.repository }}" \
+            --event "${{ github.event_path }}" \
+            --mode comment-command
+
+      - name: Upload ObservaAI artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: observaai-artifacts-pr-${{ github.event.issue.number }}
+          path: .observaai/artifacts
+          if-no-files-found: ignore

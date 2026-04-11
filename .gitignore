@@ -1,0 +1,5 @@
+.review_agent/
+.venv-review-agent/
+.observaai/artifacts/
+__pycache__/
+*.pyc
