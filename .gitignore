@@ -3,3 +3,34 @@
 .observaai/artifacts/
 __pycache__/
 *.pyc
+
+# Local tool / editor state
+.claude/settings.local.json
+.codex
+.vscode/*
+!.vscode/mcp.json
+
+# Environments and secrets
+.env
+.env.*
+!.env.example
+.venv/
+.venv*/
+*.egg-info/
+
+# Build output and caches
+node_modules/
+.next/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+logs/
+
+# Binaries / archives
+*.tgz
+*.tar.gz
+*.zip
