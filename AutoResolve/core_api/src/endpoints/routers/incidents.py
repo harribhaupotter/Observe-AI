@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from io import BytesIO
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Path, Query
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from google import genai
 
 from src.endpoints.log_streaming import log_stream_manager
@@ -118,28 +118,60 @@ async def create_incident(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-def _running_in_docker() -> bool:
-    """Detect whether this process is running inside a Docker container."""
-    import os
-    return os.path.exists("/.dockerenv") or os.environ.get("RUNNING_IN_DOCKER", "") == "true"
+# Actions that change cluster state. They never fall back to simulated results,
+# and they only run automatically when YOLO mode is on.
+MUTATING_K8S_TOOLS = ("restart_pod", "scale_deployment")
+# Strategies whose remediation changes the cluster (escalation only notifies).
+AUTO_FIX_STRATEGIES = ("crash", "oom", "cpu_high", "disk_full", "api_failure")
+
+
+async def _agent_runtime_state() -> tuple[bool, bool]:
+    """Return (ai_enabled, yolo_enabled).
+
+    AI analysis runs only when AI_AGENT_ENABLED is true and the dashboard toggle
+    is on. YOLO mode (agent mode "elite") lets the agent apply fixes without a
+    human; it is off by default and also requires
+    K8S_ENABLE_DESTRUCTIVE_OPERATIONS=true as a deployment-level ceiling.
+    """
+    from src.core_services import agent_settings_service
+
+    runtime = load_runtime_settings()
+    try:
+        agent = await agent_settings_service.get_agent_settings(user_id=1)
+    except Exception as e:  # database unavailable: fail safe
+        logger.warning(f"Could not load agent settings, YOLO mode treated as off: {e}")
+        agent = {"ai_agent_enabled": True, "mode": "plan"}
+    ai_enabled = bool(runtime.ai_agent_enabled and agent.get("ai_agent_enabled", True))
+    yolo_enabled = agent.get("mode") == "elite" and bool(runtime.k8s_enable_destructive_operations)
+    return ai_enabled, yolo_enabled
+
+
+_k8s_clients: tuple | None = None
 
 
 def _get_k8s_clients():
-    """Load kubernetes client. When inside Docker, patch 127.0.0.1 → host.docker.internal."""
+    """Kubernetes API clients from KUBECONFIG / K8S_CONTEXT, with TLS verification on.
+
+    In Docker the mounted kubeconfig addresses the kind control plane by its
+    Docker DNS name (``kind get kubeconfig --internal``), so no host rewriting
+    or certificate bypass is needed. Successful clients are cached; failures
+    are retried on the next call.
+    """
+    global _k8s_clients
+    if _k8s_clients is not None:
+        return _k8s_clients
     from kubernetes import client as k8s_client, config as k8s_config
+
+    context = load_runtime_settings().k8s_context
     try:
-        k8s_config.load_kube_config()
-        cfg = k8s_client.Configuration.get_default_copy()
-        # Kind API server listens on 127.0.0.1; when running inside Docker that address
-        # is unreachable, so swap to host.docker.internal. On the host, keep 127.0.0.1.
-        if _running_in_docker():
-            cfg.host = cfg.host.replace("127.0.0.1", "host.docker.internal")
-        cfg.verify_ssl = False
-        api_client = k8s_client.ApiClient(cfg)
-        return k8s_client.CoreV1Api(api_client), k8s_client.AppsV1Api(api_client)
+        api_client = k8s_config.new_client_from_config(
+            context=None if context in ("", "default") else context
+        )
     except Exception as e:
         logger.warning(f"K8s client init failed: {e}")
         return None, None
+    _k8s_clients = (k8s_client.CoreV1Api(api_client), k8s_client.AppsV1Api(api_client))
+    return _k8s_clients
 
 
 def _run_k8s_tool(tool_name: str, params: dict) -> dict:
@@ -177,7 +209,6 @@ def _run_k8s_tool(tool_name: str, params: dict) -> dict:
             }
 
         if tool_name == "get_pod_logs":
-            import re as _re
             logs = None
             log_error = None
             containers_to_try: list[str | None] = [None]  # None = let K8s pick (works for single-container)
@@ -397,7 +428,6 @@ def _run_grafana_tool(tool_name: str, params: dict) -> dict:
     settings = load_runtime_settings()
     prom_url = settings.prometheus_url or "http://host.docker.internal:9090"
     ns = params.get("namespace", "default")
-    pod = params.get("pod_name", "")
     svc = params.get("service_name", "")
 
     def _prom_query(query: str):
@@ -760,26 +790,6 @@ def _simulate_k8s_tool(tool_name: str, params: dict, incident_title: str, meta: 
     return {"result": "ok", "real": False}
 
 
-def _kubectl_docker_flags() -> list[str]:
-    """When running inside Docker, kubectl subprocess uses 127.0.0.1 from kubeconfig which is
-    unreachable inside a container. Return --server / --insecure-skip-tls-verify flags that
-    redirect to host.docker.internal so kubectl can reach the kind API server."""
-    import subprocess as _sp
-    if not _running_in_docker():
-        return []
-    try:
-        r = _sp.run(
-            ["kubectl", "config", "view", "--minify", "-o", "jsonpath={.clusters[0].cluster.server}"],
-            capture_output=True, text=True, timeout=5
-        )
-        if r.returncode == 0 and "127.0.0.1" in r.stdout:
-            server = r.stdout.strip().replace("127.0.0.1", "host.docker.internal")
-            return ["--server", server, "--insecure-skip-tls-verify=true"]
-    except Exception:
-        pass
-    return []
-
-
 async def _run_action_tool(tool_name: str, params: dict, title: str, meta: dict | None = None) -> dict:
     """Execute real remediation actions: escalation via Slack, log cleanup via kubectl, fallback via kubectl patch."""
     import subprocess
@@ -861,42 +871,41 @@ async def _run_action_tool(tool_name: str, params: dict, title: str, meta: dict 
             ctx_r = subprocess.run(["kubectl", "config", "current-context"],
                                    capture_output=True, text=True, timeout=5)
             ctx = ["--context", ctx_r.stdout.strip()] if ctx_r.returncode == 0 and ctx_r.stdout.strip() else []
-            docker_flags = _kubectl_docker_flags()
 
             # Disk usage before
             du_before = subprocess.run(
-                ["kubectl", *ctx, *docker_flags, "exec", pod, "-n", ns, "--", "du", "-sh", path],
+                ["kubectl", *ctx, "exec", pod, "-n", ns, "--", "du", "-sh", path],
                 capture_output=True, text=True, timeout=30
             )
             before_size = du_before.stdout.strip().split("\t")[0] if du_before.returncode == 0 else "unknown"
 
             # Delete log files older than 60 minutes, plus all compressed logs
             del_logs = subprocess.run(
-                ["kubectl", *ctx, *docker_flags, "exec", pod, "-n", ns, "--", "find", path,
+                ["kubectl", *ctx, "exec", pod, "-n", ns, "--", "find", path,
                  "-name", "*.log", "-mmin", "+60", "-delete"],
                 capture_output=True, text=True, timeout=60
             )
             # Also remove large log files over 5MB regardless of age
             subprocess.run(
-                ["kubectl", *ctx, *docker_flags, "exec", pod, "-n", ns, "--", "find", path,
+                ["kubectl", *ctx, "exec", pod, "-n", ns, "--", "find", path,
                  "-name", "*.log", "-size", "+5000k", "-delete"],
                 capture_output=True, text=True, timeout=60
             )
             subprocess.run(
-                ["kubectl", *ctx, *docker_flags, "exec", pod, "-n", ns, "--", "find", path,
+                ["kubectl", *ctx, "exec", pod, "-n", ns, "--", "find", path,
                  "-name", "*.log.gz", "-delete"],
                 capture_output=True, text=True, timeout=30
             )
 
             # Disk usage after
             du_after = subprocess.run(
-                ["kubectl", *ctx, *docker_flags, "exec", pod, "-n", ns, "--", "du", "-sh", path],
+                ["kubectl", *ctx, "exec", pod, "-n", ns, "--", "du", "-sh", path],
                 capture_output=True, text=True, timeout=30
             )
             after_size = du_after.stdout.strip().split("\t")[0] if du_after.returncode == 0 else "unknown"
 
             df_out = subprocess.run(
-                ["kubectl", *ctx, *docker_flags, "exec", pod, "-n", ns, "--", "df", "-h", "/"],
+                ["kubectl", *ctx, "exec", pod, "-n", ns, "--", "df", "-h", "/"],
                 capture_output=True, text=True, timeout=15
             )
             return before_size, after_size, del_logs.returncode == 0, df_out.stdout
@@ -932,10 +941,9 @@ async def _run_action_tool(tool_name: str, params: dict, title: str, meta: dict 
             ctx_r = subprocess.run(["kubectl", "config", "current-context"],
                                    capture_output=True, text=True, timeout=5)
             ctx = ["--context", ctx_r.stdout.strip()] if ctx_r.returncode == 0 and ctx_r.stdout.strip() else []
-            docker_flags = _kubectl_docker_flags()
             patch = json.dumps([{"op": "replace", "path": "/spec/selector/app", "value": fallback}])
             result = subprocess.run(
-                ["kubectl", *ctx, *docker_flags, "patch", "service", svc, "-n", ns, "--type=json", f"--patch={patch}"],
+                ["kubectl", *ctx, "patch", "service", svc, "-n", ns, "--type=json", f"--patch={patch}"],
                 capture_output=True, text=True, timeout=30
             )
             return result.returncode, result.stdout.strip(), result.stderr.strip()
@@ -972,7 +980,6 @@ async def _run_action_tool(tool_name: str, params: dict, title: str, meta: dict 
 
 async def _call_gemini_with_retry(client, model: str, contents, config=None) -> str:
     """Call Gemini with retry on 503."""
-    from google.genai import types as gtypes
     last_error = None
     for attempt in range(3):
         try:
@@ -1045,8 +1052,7 @@ async def _verify_action(action_name: str, params: dict) -> dict:
         ctx_r = subprocess.run(["kubectl", "config", "current-context"],
                                capture_output=True, text=True, timeout=5)
         ctx = ["--context", ctx_r.stdout.strip()] if ctx_r.returncode == 0 and ctx_r.stdout.strip() else []
-        docker_flags = _kubectl_docker_flags()
-        r = subprocess.run(["kubectl", *ctx, *docker_flags, *args],
+        r = subprocess.run(["kubectl", *ctx, *args],
                            capture_output=True, text=True, timeout=timeout)
         return r.returncode, r.stdout.strip(), r.stderr.strip()
 
@@ -1116,14 +1122,13 @@ async def _verify_action(action_name: str, params: dict) -> dict:
 
         elif action_name == "cleanup_logs":
             def _check():
-                docker_flags = _kubectl_docker_flags()
                 ctx_r = subprocess.run(["kubectl", "config", "current-context"],
                                        capture_output=True, text=True, timeout=5)
                 ctx = ["--context", ctx_r.stdout.strip()] if ctx_r.returncode == 0 and ctx_r.stdout.strip() else []
-                df = subprocess.run(["kubectl", *ctx, *docker_flags, "exec", pod, "-n", ns,
+                df = subprocess.run(["kubectl", *ctx, "exec", pod, "-n", ns,
                                      "--", "df", "-h", "/"],
                                     capture_output=True, text=True, timeout=15)
-                du = subprocess.run(["kubectl", *ctx, *docker_flags, "exec", pod, "-n", ns,
+                du = subprocess.run(["kubectl", *ctx, "exec", pod, "-n", ns,
                                      "--", "du", "-sh", "/var/log"],
                                     capture_output=True, text=True, timeout=15)
                 df_out  = df.stdout.strip()
@@ -1180,6 +1185,15 @@ async def trigger_ai_analysis(anomaly_identifier: str):
         settings = load_runtime_settings()
         if not settings.gemini_api_key:
             logger.error("GEMINI_API_KEY not configured — skipping AI analysis")
+            return
+
+        ai_enabled, yolo_enabled = await _agent_runtime_state()
+        if not ai_enabled:
+            logger.info(f"AI agent disabled — incident {anomaly_identifier} logged without analysis")
+            await log_stream_manager.log_info(
+                "AI agent is disabled — incident recorded without analysis",
+                anomaly_identifier=anomaly_identifier, stage="complete", progress=1.0,
+            )
             return
 
         client = genai.Client(api_key=settings.gemini_api_key)
@@ -1276,6 +1290,10 @@ async def trigger_ai_analysis(anomaly_identifier: str):
                 if tool_name == "get_pod_logs":
                     result["source"] = "real"
                     result["real"] = True
+                elif tool_name in MUTATING_K8S_TOOLS:
+                    # Report what really happened; a failed fix must not look successful.
+                    result["source"] = "real" if result.get("real") else "unavailable"
+                    result.setdefault("success", False)
                 elif result.get("error") or not result.get("real"):
                     result = _simulate_k8s_tool(tool_name, params, title, meta)
                     result["source"] = "simulated"
@@ -1405,7 +1423,7 @@ async def trigger_ai_analysis(anomaly_identifier: str):
         )
 
         with _lf_trace.span("phase_2_strategy_and_mcp", {"strategy": strategy, "cpu_pct": cpu_pct, "disk_pct": disk_pct}):
-            phase2_results = await asyncio.gather(*phase2_coros)
+            await asyncio.gather(*phase2_coros)
 
         # Map results back to named variables (fill None for tools not called)
         def _pick(tool_name: str):
@@ -1474,7 +1492,15 @@ async def trigger_ai_analysis(anomaly_identifier: str):
                 anomaly_identifier=anomaly_identifier, stage="gathering_context", progress=0.70,
             )
 
-        if strategy == "escalation":
+        if strategy in AUTO_FIX_STRATEGIES and not yolo_enabled:
+            await log_stream_manager.log_warning(
+                f"🛑 YOLO mode is off — auto-fix for '{strategy}' not applied. "
+                "Review the analysis and run the action from the dashboard, or enable YOLO mode.",
+                anomaly_identifier=anomaly_identifier, stage="gathering_context", progress=0.65,
+                metadata={"strategy": strategy, "yolo_mode": False},
+            )
+
+        elif strategy == "escalation":
             # Past the auto-fix threshold — escalate instead of retrying pod restart
             should_fix = True
             esc_params = {"pod_name": pod_name, "namespace": namespace,
@@ -1741,6 +1767,7 @@ Respond ONLY with valid JSON:
                     raw_text = raw_text[4:]
                 raw_text = raw_text.strip()
             gemini_data = json.loads(raw_text)
+            analysis_source, analysis_error = "gemini", None
             _lf_gen.end(
                 output=gemini_data.get("summary", raw_text[:500]),
                 usage={"output": len(raw_text.split())},
@@ -1749,6 +1776,7 @@ Respond ONLY with valid JSON:
             logger.warning(f"Gemini unavailable for {anomaly_identifier}, using MCP-based fallback: {gemini_err}")
             _lf_gen.__exit__(type(gemini_err), gemini_err, None)
             gemini_data = _build_fallback_analysis(title, pod_status, pod_logs, events, actions_taken)
+            analysis_source, analysis_error = "rule_based_fallback", str(gemini_err)[:300]
 
         recommended = gemini_data.get("recommended_actions", [])
         immediate_actions = [a["action"] for a in recommended if a.get("type") == "immediate"]
@@ -1771,6 +1799,11 @@ Respond ONLY with valid JSON:
             "anomaly_identifier": anomaly_identifier,
             "status": "analyzed",
             "analyzed_at": datetime.now(UTC).isoformat(),
+            # "gemini" or "rule_based_fallback" (when the model call failed)
+            "analysis_source": analysis_source,
+            "analysis_error": analysis_error,
+            "model": settings.gemini_model,
+            "yolo_mode": yolo_enabled,
             "analysis": analysis_text,
             "confidence_score": gemini_data.get("confidence_score", 0.85),
             "mcp_calls": mcp_calls,
@@ -1956,6 +1989,15 @@ async def update_incident(
     return incident
 
 
+@router.delete("/{anomaly_identifier}", status_code=204)
+async def delete_incident(anomaly_identifier: str = Path(..., description="Incident ID")) -> Response:
+    """Delete an incident together with its analysis and report."""
+    if not await AnomalyManagerService.delete(anomaly_identifier):
+        raise HTTPException(status_code=404, detail="Incident not found")
+    logger.info(f"Deleted incident {anomaly_identifier}")
+    return Response(status_code=204)
+
+
 @router.post("/{anomaly_identifier}/actions", response_model=SuccessResponse)
 async def execute_action(
     anomaly_identifier: str = Path(..., description="Incident ID"),
@@ -1997,9 +2039,45 @@ async def execute_action(
 
 
 async def execute_action_async(anomaly_identifier: str, action: IncidentAction):
-    """Execute action asynchronously (mock)."""
-    logger.info(f"Executing {action.action_type} for incident {anomaly_identifier}")
-    # In real implementation, this would call the appropriate integration
+    """Run a human-requested action and record its real outcome on the incident.
+
+    restart_pod and scale_deployment run against the cluster (subject to
+    K8S_ENABLE_DESTRUCTIVE_OPERATIONS). Other action types are recorded only.
+    """
+    tool = action.action_type.value
+    if tool not in MUTATING_K8S_TOOLS:
+        logger.info(f"Recorded {tool} for incident {anomaly_identifier} (no executor for this type)")
+        return
+
+    incident = await AnomalyManagerService.get(anomaly_identifier)
+    if not incident:
+        return
+    meta = incident.metadata or {}
+    svc = incident.service_name or "unknown"
+    params = {
+        "pod_name": meta.get("pod_name") or meta.get("pod"),
+        "deployment_name": meta.get("deployment") or svc,
+        "namespace": meta.get("namespace") or load_runtime_settings().k8s_namespace or "default",
+        "service_name": svc,
+        **action.parameters,
+    }
+    loop = asyncio.get_running_loop()
+    result = await loop.run_in_executor(_k8s_executor, _run_k8s_tool, tool, params)
+    success = bool(result.get("success"))
+    message = result.get("message") or result.get("error") or "no result"
+
+    incident = await AnomalyManagerService.get(anomaly_identifier)
+    if not incident:
+        return
+    incident.timeline.append({
+        "timestamp": datetime.now(UTC).isoformat(),
+        "event": "action_completed" if success else "action_failed",
+        "description": f"{tool}: {message}",
+        "automated": False,
+        "user": action.user or "system",
+    })
+    await AnomalyManagerService.update(incident)
+    logger.info(f"Manual {tool} for incident {anomaly_identifier}: success={success}")
 
 
 @router.get("/{anomaly_identifier}/timeline")
@@ -2028,7 +2106,7 @@ async def get_related_incidents(
         raise HTTPException(status_code=404, detail="Incident not found")
 
     # Get related incidents by service name from database
-    all_incidents, _ = await AnomalyManagerService.list(
+    all_incidents, _total, _agg = await AnomalyManagerService.list(
         page=1,
         page_size=limit + 1,  # +1 to exclude current incident
         service=incident.service_name
@@ -2434,39 +2512,3 @@ async def download_incident_report_markdown(
             "Content-Disposition": f'attachment; filename="{filename}"'
         }
     )
-
-
-# Initialize with some mock data
-def init_mock_data():
-    """Initialize some mock incidents."""
-    mock_incidents = [
-        IncidentCreate(
-            title="API Gateway High Error Rate",
-            description="Error rate exceeded 5% threshold",
-            severity=Severity.HIGH,
-            service_name="api-gateway",
-            alert_source="prometheus"
-        ),
-        IncidentCreate(
-            title="Database Connection Pool Exhausted",
-            description="No available connections in pool",
-            severity=Severity.CRITICAL,
-            service_name="user-service",
-            alert_source="datadog"
-        ),
-        IncidentCreate(
-            title="Disk Space Warning",
-            description="Disk usage at 85% on node-3",
-            severity=Severity.MEDIUM,
-            service_name="infrastructure",
-            alert_source="nagios"
-        ),
-    ]
-
-    for incident_data in mock_incidents:
-        incident = create_mock_incident(incident_data)
-        INCIDENTS_DB[incident.id] = incident
-
-
-# Note: Mock data initialization removed. Incidents are created via webhooks only.
-# To add mock incidents, call init_mock_data() manually or via /api/v1/incidents POST endpoint.

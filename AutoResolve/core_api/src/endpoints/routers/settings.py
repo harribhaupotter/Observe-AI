@@ -1,5 +1,9 @@
-"""Settings management API endpoints."""
+"""Workspace settings.
 
+Demo data: kept in memory and reset on restart (header X-Data-Source: demo).
+"""
+
+import json
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Body, HTTPException
@@ -9,7 +13,6 @@ from src.endpoints.schemas import (
     ActionType,
     AISettings,
     AlertSettings,
-    APIKeySettings,
     AutomationSettings,
     GlobalSettings,
     IntegrationConfig,
@@ -19,19 +22,23 @@ from src.endpoints.schemas import (
     Severity,
     SuccessResponse,
 )
+from src.endpoints.demo import DEMO_TAG
 from src.helpers import get_logger
+from src.settings import load_runtime_settings
 
 logger = get_logger(__name__)
-router = APIRouter(prefix="/settings", tags=["settings"])
+router = APIRouter(prefix="/settings", tags=["settings", DEMO_TAG])
 
-# Mock settings storage
+# Demo settings: held in memory and reset on restart. The incident pipeline
+# reads its real configuration from environment variables and the agent
+# settings table (see /api/v1/agent/config), not from here.
 GLOBAL_SETTINGS = GlobalSettings(
-    organization_name="Acme Corp",
+    organization_name="AutoResolve Demo",
     timezone="UTC",
     retention_days=90,
     ai=AISettings(
-        model="claude-3-5-sonnet",
-        additional_context="Function as the primary infrastructure emergency handler specializing in Kubernetes and AWS infrastructure.",
+        model=load_runtime_settings().gemini_model,
+        additional_context="Act as the first responder for Kubernetes incidents.",
         auto_analyze=True,
         confidence_threshold=0.8,
         max_tokens=4000,
@@ -51,17 +58,12 @@ GLOBAL_SETTINGS = GlobalSettings(
         session_timeout_minutes=480,
         ip_whitelist=[]
     ),
-    api_keys=APIKeySettings(
-        anthropic_api_key="sk-ant-api03-***",
-        webhook_url="https://oncall-agent.com/api/alerts",
-        webhook_secret="wh_secret_***"
-    ),
     notifications=NotificationSettings(
-        email_enabled=True,
+        email_enabled=False,
         slack_enabled=True,
-        slack_channel="#incidents",
+        slack_channel=load_runtime_settings().slack_channel,
         severity_threshold=Severity.MEDIUM,
-        quiet_hours_enabled=True,
+        quiet_hours_enabled=False,
         quiet_hours_start="22:00",
         quiet_hours_end="08:00"
     ),
@@ -72,35 +74,14 @@ GLOBAL_SETTINGS = GlobalSettings(
         max_automated_actions=5,
         allowed_action_types=[
             ActionType.RESTART_POD,
+            ActionType.SCALE_DEPLOYMENT,
             ActionType.RUN_DIAGNOSTICS,
-            ActionType.CREATE_TICKET
         ]
     ),
     integrations={
-        "kubernetes": IntegrationConfig(
-            enabled=True,
-            config={"namespace": "default", "cluster": "production", "kubeconfig_path": "/etc/kubernetes/config"}
-        ),
-        "github": IntegrationConfig(
-            enabled=True,
-            config={"org": "acme-corp", "token": "***", "repos": ["core_api", "web_ui"]}
-        ),
-        "pagerduty": IntegrationConfig(
-            enabled=True,
-            config={"api_key": "***", "service_ids": ["P123456"], "routing_key": "***"}
-        ),
-        "slack": IntegrationConfig(
-            enabled=False,
-            config={"webhook_url": "", "channel": "#incidents", "bot_token": "***"}
-        ),
-        "notion": IntegrationConfig(
-            enabled=False,
-            config={"token": "***", "database_id": "***"}
-        ),
-        "grafana": IntegrationConfig(
-            enabled=False,
-            config={"url": "", "api_key": "***", "org_id": "1"}
-        )
+        "kubernetes": IntegrationConfig(enabled=True, config={"namespace": "default"}),
+        "slack": IntegrationConfig(enabled=True, config={"channel": "#incidents"}),
+        "grafana": IntegrationConfig(enabled=True, config={}),
     }
 )
 
@@ -327,7 +308,7 @@ async def get_templates() -> JSONResponse:
                     "Implement immediate mitigation",
                     "Document root cause"
                 ],
-                "required_integrations": ["datadog", "pagerduty"],
+                "required_integrations": ["prometheus", "slack"],
                 "estimated_duration_minutes": 45
             },
             {
@@ -359,7 +340,7 @@ async def get_templates() -> JSONResponse:
                     "Notify security team",
                     "Begin forensic analysis"
                 ],
-                "required_integrations": ["github", "pagerduty"],
+                "required_integrations": ["github", "slack"],
                 "estimated_duration_minutes": 120
             }
         ]
@@ -418,49 +399,33 @@ async def get_knowledge_base_settings() -> JSONResponse:
         raise HTTPException(status_code=500, detail=str(e))
 
 
+_BACKUPS: dict[str, dict] = {}
+
+
 @router.post("/backup")
 async def create_settings_backup() -> SuccessResponse:
-    """Create a backup of all settings."""
-    try:
-        backup_id = f"backup-{datetime.now().timestamp()}"
-
-        # In real implementation, save to persistent storage
-        backup_data = {
-            "id": backup_id,
-            "timestamp": datetime.now(UTC).isoformat(),
-            "settings": GLOBAL_SETTINGS.dict(),
-            "version": "1.0.0"
-        }
-
-        logger.info(f"Created settings backup: {backup_id}")
-
-        return SuccessResponse(
-            success=True,
-            message="Settings backup created successfully",
-            data={
-                "backup_id": backup_id,
-                "size_bytes": 4096  # Mock size
-            }
-        )
-    except Exception as e:
-        logger.error(f"Error creating backup: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    """Snapshot the current settings (kept in memory, like the settings themselves)."""
+    global GLOBAL_SETTINGS
+    backup_id = f"backup-{int(datetime.now(UTC).timestamp() * 1000)}"
+    snapshot = GLOBAL_SETTINGS.model_dump(mode="json")
+    _BACKUPS[backup_id] = {"created_at": datetime.now(UTC).isoformat(), "settings": snapshot}
+    logger.info(f"Created settings backup: {backup_id}")
+    return SuccessResponse(
+        message="Settings backup created",
+        data={"backup_id": backup_id, "size_bytes": len(json.dumps(snapshot))},
+    )
 
 
 @router.post("/restore/{backup_id}")
 async def restore_settings_backup(backup_id: str) -> SuccessResponse:
-    """Restore settings from a backup."""
-    try:
-        # In real implementation, load from persistent storage
-        logger.info(f"Restored settings from backup: {backup_id}")
-
-        return SuccessResponse(
-            success=True,
-            message=f"Settings restored from backup {backup_id}"
-        )
-    except Exception as e:
-        logger.error(f"Error restoring backup: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    """Restore settings from an earlier backup."""
+    global GLOBAL_SETTINGS
+    backup = _BACKUPS.get(backup_id)
+    if backup is None:
+        raise HTTPException(status_code=404, detail="Backup not found")
+    GLOBAL_SETTINGS = GlobalSettings.model_validate(backup["settings"])
+    logger.info(f"Restored settings from backup: {backup_id}")
+    return SuccessResponse(message=f"Settings restored from backup {backup_id}")
 
 
 # Individual settings sections
@@ -548,100 +513,9 @@ async def update_security_settings(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/api-keys", response_model=APIKeySettings)
-async def get_api_key_settings() -> APIKeySettings:
-    """Get API keys and authentication settings."""
-    try:
-        # Mask sensitive values for security
-        masked_settings = GLOBAL_SETTINGS.api_keys.copy()
-        if masked_settings.anthropic_api_key:
-            masked_settings.anthropic_api_key = masked_settings.anthropic_api_key[:12] + "***"
-        if masked_settings.webhook_secret:
-            masked_settings.webhook_secret = "***"
-        return masked_settings
-    except Exception as e:
-        logger.error(f"Error fetching API key settings: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.put("/api-keys", response_model=SuccessResponse)
-async def update_api_key_settings(
-    settings: APIKeySettings = Body(..., description="API key settings")
-) -> SuccessResponse:
-    """Update API keys and authentication settings."""
-    try:
-        # Only update non-masked values
-        if settings.anthropic_api_key and not settings.anthropic_api_key.endswith("***"):
-            GLOBAL_SETTINGS.api_keys.anthropic_api_key = settings.anthropic_api_key
-        if settings.webhook_secret and settings.webhook_secret != "***":
-            GLOBAL_SETTINGS.api_keys.webhook_secret = settings.webhook_secret
-        if settings.webhook_url:
-            GLOBAL_SETTINGS.api_keys.webhook_url = settings.webhook_url
-
-        logger.info("API key settings updated")
-
-        return SuccessResponse(
-            success=True,
-            message="API key settings updated successfully"
-        )
-    except Exception as e:
-        logger.error(f"Error updating API key settings: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-# Integration test connections
 @router.post("/integrations/{integration_name}/test", response_model=IntegrationTestResult)
 async def test_integration_connection(integration_name: str) -> IntegrationTestResult:
-    """Test connection to a specific integration."""
-    try:
-        # Get agent instance for real integration testing
-        from src.endpoints.routers.integrations import get_agent_instance
-        agent = await get_agent_instance()
+    """Test an integration (same check as POST /integrations/{name}/test)."""
+    from src.endpoints.routers.integrations import test_integration
 
-        if not agent:
-            return IntegrationTestResult(
-                success=False,
-                message="Agent instance not available",
-                details={"error": "Agent not initialized"}
-            )
-
-        if integration_name not in agent.mcp_integrations:
-            return IntegrationTestResult(
-                success=False,
-                message=f"Integration '{integration_name}' not found",
-                details={"available": list(agent.mcp_integrations.keys())}
-            )
-
-        # Test the actual integration
-        integration = agent.mcp_integrations[integration_name]
-        start_time = datetime.now()
-
-        is_healthy = await integration.health_check()
-        latency = (datetime.now() - start_time).total_seconds() * 1000
-
-        if is_healthy:
-            capabilities = integration.get_capabilities()
-            return IntegrationTestResult(
-                success=True,
-                message=f"Successfully connected to {integration_name}",
-                details={
-                    "capabilities": capabilities,
-                    "status": "connected"
-                },
-                latency_ms=latency
-            )
-        else:
-            return IntegrationTestResult(
-                success=False,
-                message=f"Failed to connect to {integration_name}",
-                details={"status": "disconnected"},
-                latency_ms=latency
-            )
-
-    except Exception as e:
-        logger.error(f"Error testing {integration_name} integration: {e}")
-        return IntegrationTestResult(
-            success=False,
-            message=f"Test failed: {str(e)}",
-            details={"error": str(e)}
-        )
+    return await test_integration(integration_name)

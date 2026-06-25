@@ -37,7 +37,7 @@ async def test_log_stream():
     Test endpoint to generate sample log entries.
     
     This endpoint is useful for testing the log streaming functionality
-    without triggering actual PagerDuty webhooks.
+    without creating a real incident.
     """
     anomaly_identifier = f"test-{uuid.uuid4().hex[:8]}"
 
@@ -51,7 +51,7 @@ async def test_log_stream():
 
     # Simulate webhook received
     await log_stream_manager.log_info(
-        "📨 PAGERDUTY WEBHOOK RECEIVED!",
+        "📨 Test alert received",
         anomaly_identifier=anomaly_identifier,
         stage="webhook_received",
         progress=0.1,

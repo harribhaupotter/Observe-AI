@@ -1,4 +1,8 @@
-"""Live monitoring and logs API endpoints."""
+"""Live monitoring and logs API endpoints.
+
+Demo data: responses are generated sample values (header X-Data-Source: demo),
+not measurements from your cluster.
+"""
 
 import asyncio
 import random
@@ -17,10 +21,11 @@ from src.endpoints.schemas import (
     MonitoringMetric,
     SystemStatus,
 )
+from src.endpoints.demo import DEMO_TAG
 from src.helpers import get_logger
 
 logger = get_logger(__name__)
-router = APIRouter(prefix="/monitoring", tags=["monitoring"])
+router = APIRouter(prefix="/monitoring", tags=["monitoring", DEMO_TAG])
 
 # Active WebSocket connections
 active_connections: list[WebSocket] = []
@@ -251,8 +256,8 @@ async def get_system_status() -> SystemStatus:
             "queue": "healthy",
             "kubernetes": "healthy",
             "github": "degraded" if random.random() > 0.8 else "healthy",
-            "pagerduty": "healthy",
-            "datadog": "healthy"
+            "prometheus": "healthy",
+            "slack": "healthy"
         }
 
         # Determine overall status

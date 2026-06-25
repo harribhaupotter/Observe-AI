@@ -40,7 +40,7 @@ async def get_pool() -> asyncpg.Pool:
     global _pool
     if _pool is None:
         config = load_runtime_settings()
-        postgres_url = config.postgres_url or config.database_url or config.neon_database_url
+        postgres_url = config.postgres_url or config.database_url
         if not postgres_url:
             raise RuntimeError("No PostgreSQL connection URL configured (POSTGRES_URL, DATABASE_URL, or NEON_DATABASE_URL)")
 
@@ -291,8 +291,11 @@ class AnomalyManagerService:
         service: str | None = None,
         sort_by: str = "created_at",
         sort_order: str = "desc"
-    ) -> tuple[list[Incident], int]:
-        """List incidents with filtering and pagination."""
+    ) -> tuple[list[Incident], int, dict]:
+        """List incidents with filtering and pagination.
+
+        Returns (incidents, total matching, aggregate counts).
+        """
         pool = await get_pool()
 
         # Build query dynamically
@@ -375,19 +378,6 @@ class AnomalyManagerService:
             logger.info(f"Deleted incident {anomaly_identifier} from database")
         return deleted
 
-    @staticmethod
-    async def exists(anomaly_identifier: str) -> bool:
-        """Check if an incident exists."""
-        pool = await get_pool()
-
-        async with pool.acquire() as conn:
-            result = await conn.fetchval(
-                "SELECT EXISTS(SELECT 1 FROM incidents WHERE id = $1)",
-                anomaly_identifier
-            )
-
-        return result
-
 
 class AnalysisService:
     """Service for AI analysis database operations."""
@@ -398,18 +388,23 @@ class AnalysisService:
         pool = await get_pool()
 
         async with pool.acquire() as conn:
-            await conn.execute(
-                """
-                INSERT INTO incident_analysis (anomaly_identifier, analysis_data, created_at)
-                VALUES ($1, $2, $3)
-                ON CONFLICT (anomaly_identifier) DO UPDATE SET
-                    analysis_data = $2,
-                    updated_at = $3
-                """,
-                anomaly_identifier,
-                json.dumps(analysis_data),
-                datetime.now(UTC),
-            )
+            try:
+                await conn.execute(
+                    """
+                    INSERT INTO incident_analysis (anomaly_identifier, analysis_data, created_at)
+                    VALUES ($1, $2, $3)
+                    ON CONFLICT (anomaly_identifier) DO UPDATE SET
+                        analysis_data = $2,
+                        updated_at = $3
+                    """,
+                    anomaly_identifier,
+                    json.dumps(analysis_data),
+                    datetime.now(UTC),
+                )
+            except asyncpg.exceptions.ForeignKeyViolationError:
+                # The incident was deleted while its analysis was still running.
+                logger.info(f"Incident {anomaly_identifier} no longer exists; analysis discarded")
+                return
 
         logger.info(f"Saved analysis for incident {anomaly_identifier}")
 

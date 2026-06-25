@@ -1,4 +1,8 @@
-"""Analytics and reporting API endpoints."""
+"""Analytics and reporting API endpoints.
+
+Demo data: responses are generated sample values (header X-Data-Source: demo),
+not measurements from your cluster.
+"""
 
 import random
 from datetime import UTC, datetime, timedelta
@@ -14,10 +18,11 @@ from src.endpoints.schemas import (
     Severity,
     TimeRange,
 )
+from src.endpoints.demo import DEMO_TAG
 from src.helpers import get_logger
 
 logger = get_logger(__name__)
-router = APIRouter(prefix="/analytics", tags=["analytics"])
+router = APIRouter(prefix="/analytics", tags=["analytics", DEMO_TAG])
 
 
 def generate_trend_data(days: int, base_value: int = 10) -> list[dict[str, Any]]:

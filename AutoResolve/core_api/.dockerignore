@@ -73,3 +73,9 @@ build/
 *.bak
 temp_*
 tmp_*
+# Local tool caches and cluster credentials (never bake into the image)
+.ruff_cache/
+.mypy_cache/
+node_modules/
+kubeconfig*
+.python-version

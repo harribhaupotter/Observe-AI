@@ -195,47 +195,6 @@ async def update_agent_settings(user_id: int, updates: dict[str, Any]) -> dict[s
         raise
 
 
-async def get_safety_settings(user_id: int = 1) -> dict[str, Any]:
-    """Get safety-specific settings for a user."""
-    settings = await get_agent_settings(user_id)
-    return {
-        "dry_run_mode": settings.get("dry_run_mode", False),
-        "confidence_threshold": settings.get("safety_confidence_threshold", 80) / 100,  # Convert to 0-1 scale
-        "risk_tolerance": settings.get("risk_tolerance", "medium"),
-        "emergency_stop_active": settings.get("emergency_stop_active", False),
-        "auto_execute_permissions": {
-            "read_logs": True,
-            "check_status": True,
-            "restart_pod": settings.get("mode") == "elite",
-            "scale_deployment": settings.get("mode") == "elite",
-            "delete_resource": False,
-            "modify_database": False,
-        },
-        "mandatory_approval_actions": ["delete_resource", "modify_database", "change_security"],
-    }
-
-
-async def update_safety_settings(user_id: int, updates: dict[str, Any]) -> dict[str, Any]:
-    """Update safety-specific settings."""
-    # Map safety config fields to agent settings fields
-    settings_updates = {}
-
-    if "dry_run_mode" in updates:
-        settings_updates["dry_run_mode"] = updates["dry_run_mode"]
-    if "confidence_threshold" in updates:
-        # Convert from 0-1 scale to percentage
-        settings_updates["safety_confidence_threshold"] = int(updates["confidence_threshold"] * 100)
-    if "risk_tolerance" in updates:
-        settings_updates["risk_tolerance"] = updates["risk_tolerance"]
-    if "emergency_stop_active" in updates:
-        settings_updates["emergency_stop_active"] = updates["emergency_stop_active"]
-
-    if settings_updates:
-        await update_agent_settings(user_id, settings_updates)
-
-    return await get_safety_settings(user_id)
-
-
 async def is_ai_agent_enabled(user_id: int = 1) -> bool:
     """Check if AI agent is enabled for a user. Used by webhook handler."""
     try:

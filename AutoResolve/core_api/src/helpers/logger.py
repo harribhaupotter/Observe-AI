@@ -47,7 +47,6 @@ def setup_logging(
     # Set specific loggers to appropriate levels
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
-    logging.getLogger("anthropic").setLevel(logging.INFO)
 
 
 def get_logger(name: str) -> logging.Logger:

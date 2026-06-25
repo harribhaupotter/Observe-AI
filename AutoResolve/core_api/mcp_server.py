@@ -1,287 +1,334 @@
-"""
-AutoResolve MCP Server — exposes Kubernetes tools for Claude Desktop, Cursor, etc.
+"""AutoResolve MCP server: incidents, Prometheus and Kubernetes tools over stdio.
 
-Run via stdio (for IDE/Claude Desktop integration):
+One server for MCP clients (Claude Desktop, Claude Code, Cursor, ...):
+
+* Incident tools talk to the AutoResolve API (``AUTORESOLVE_API_URL``).
+* ``query_prometheus`` talks to Prometheus (``PROMETHEUS_URL``).
+* Kubernetes tools use ``KUBECONFIG`` / ``K8S_CONTEXT`` with TLS verification on.
+* ``restart_pod`` and ``scale_deployment`` change the cluster. They refuse to run
+  unless ``MCP_ALLOW_CLUSTER_CHANGES=true`` is set for this server.
+
+Run::
+
     uv run python mcp_server.py
 
-Configure in Claude Desktop (~/.config/claude/claude_desktop_config.json):
+Client configuration example::
+
     {
       "mcpServers": {
-        "autoresolve-k8s": {
+        "autoresolve": {
           "command": "uv",
-          "args": ["run", "python", "/path/to/core_api/mcp_server.py"],
-          "env": { "KUBECONFIG": "/Users/<you>/.kube/config" }
+          "args": ["--directory", "/path/to/AutoResolve/core_api", "run", "python", "mcp_server.py"],
+          "env": {
+            "AUTORESOLVE_API_URL": "http://localhost:8000",
+            "PROMETHEUS_URL": "http://localhost:9090",
+            "K8S_CONTEXT": "kind-oncall-test"
+          }
         }
       }
     }
 """
 
-import asyncio
-import json
-import sys
-from pathlib import Path
+from __future__ import annotations
 
-# Add project root to path
-sys.path.insert(0, str(Path(__file__).parent))
+import os
+from functools import cache
+from typing import Any
 
-from mcp.server import Server
-from mcp.server.stdio import stdio_server
-from mcp import types
+import httpx
+from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 
+API_URL = os.environ.get("AUTORESOLVE_API_URL", "http://localhost:8000").rstrip("/")
+PROMETHEUS_URL = os.environ.get("PROMETHEUS_URL", "http://localhost:9090").rstrip("/")
+K8S_CONTEXT = os.environ.get("K8S_CONTEXT") or None
+ALLOW_CLUSTER_CHANGES = os.environ.get("MCP_ALLOW_CLUSTER_CHANGES", "false").lower() == "true"
+CRASH_REASONS = ("CrashLoopBackOff", "OOMKilled", "Error", "ImagePullBackOff", "ErrImagePull")
 
-server = Server("autoresolve-k8s")
+mcp = FastMCP("autoresolve")
 
-
-# ── Tool definitions ──────────────────────────────────────────────────────────
-
-@server.list_tools()
-async def list_tools() -> list[types.Tool]:
-    return [
-        types.Tool(
-            name="get_pod_status",
-            description="Get the current status of a Kubernetes pod — phase, ready state, restart count, crash reason.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "pod_name":  {"type": "string", "description": "Pod name"},
-                    "namespace": {"type": "string", "description": "Kubernetes namespace", "default": "default"},
-                },
-                "required": ["pod_name"],
-            },
-        ),
-        types.Tool(
-            name="get_pod_logs",
-            description="Fetch the last N log lines from a Kubernetes pod (tries previous container first for crash analysis).",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "pod_name":  {"type": "string"},
-                    "namespace": {"type": "string", "default": "default"},
-                    "lines":     {"type": "integer", "description": "Number of log lines", "default": 50},
-                },
-                "required": ["pod_name"],
-            },
-        ),
-        types.Tool(
-            name="get_pod_events",
-            description="Get Kubernetes events for a pod — scheduling failures, OOMKills, image pull errors, backoffs.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "pod_name":  {"type": "string"},
-                    "namespace": {"type": "string", "default": "default"},
-                },
-                "required": ["pod_name"],
-            },
-        ),
-        types.Tool(
-            name="get_deployment_status",
-            description="Get deployment replica status — desired, ready, available, unavailable counts.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "deployment_name": {"type": "string"},
-                    "namespace":       {"type": "string", "default": "default"},
-                },
-                "required": ["deployment_name"],
-            },
-        ),
-        types.Tool(
-            name="list_pods",
-            description="List all pods in a namespace with their status.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "namespace": {"type": "string", "default": "default"},
-                    "label_selector": {"type": "string", "description": "Optional label selector e.g. app=nginx"},
-                },
-            },
-        ),
-        types.Tool(
-            name="restart_pod",
-            description="Restart a pod by deleting it — Kubernetes will reschedule it automatically. Use for CrashLoopBackOff or OOMKilled pods.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "pod_name":  {"type": "string"},
-                    "namespace": {"type": "string", "default": "default"},
-                },
-                "required": ["pod_name"],
-            },
-        ),
-        types.Tool(
-            name="scale_deployment",
-            description="Scale a Kubernetes deployment to a specified number of replicas.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "deployment_name": {"type": "string"},
-                    "namespace":       {"type": "string", "default": "default"},
-                    "replicas":        {"type": "integer", "description": "Target replica count"},
-                },
-                "required": ["deployment_name", "replicas"],
-            },
-        ),
-        types.Tool(
-            name="get_namespace_events",
-            description="Get all recent warning events in a namespace to identify cluster-wide issues.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "namespace": {"type": "string", "default": "default"},
-                    "event_type": {"type": "string", "description": "Filter by type: Warning or Normal", "default": "Warning"},
-                },
-            },
-        ),
-    ]
+READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
+WRITES = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
+CHANGES_CLUSTER = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True)
 
 
-# ── K8s client helper ─────────────────────────────────────────────────────────
-
-def _get_k8s_clients():
-    from kubernetes import client as k8s_client, config as k8s_config
-    k8s_config.load_kube_config()
-    cfg = k8s_client.Configuration.get_default_copy()
-    cfg.host = cfg.host.replace("127.0.0.1", "host.docker.internal")
-    cfg.verify_ssl = False
-    api = k8s_client.ApiClient(cfg)
-    return k8s_client.CoreV1Api(api), k8s_client.AppsV1Api(api)
+# ── helpers ───────────────────────────────────────────────────────────────────
 
 
-# ── Tool call handler ─────────────────────────────────────────────────────────
-
-@server.call_tool()
-async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
-    loop = asyncio.get_event_loop()
-    result = await loop.run_in_executor(None, _execute_tool, name, arguments)
-    return [types.TextContent(type="text", text=json.dumps(result, indent=2))]
-
-
-def _execute_tool(name: str, args: dict) -> dict:
+def _api(method: str, path: str, **kwargs: Any) -> Any:
     try:
-        core_v1, apps_v1 = _get_k8s_clients()
-    except Exception as e:
-        return {"error": f"K8s connection failed: {e}"}
+        response = httpx.request(method, f"{API_URL}{path}", timeout=15.0, **kwargs)
+    except httpx.HTTPError as e:
+        return {"error": f"AutoResolve API unreachable at {API_URL}: {e}"}
+    if response.status_code >= 400:
+        return {"error": f"HTTP {response.status_code}", "detail": response.text[:500]}
+    return response.json()
 
-    pod  = args.get("pod_name", "")
-    ns   = args.get("namespace", "default")
-    dep  = args.get("deployment_name", "")
-    lines = args.get("lines", 50)
 
+@cache
+def _k8s() -> tuple[Any, Any]:
+    from kubernetes import client, config
+
+    api_client = config.new_client_from_config(context=K8S_CONTEXT)
+    return client.CoreV1Api(api_client), client.AppsV1Api(api_client)
+
+
+def _k8s_call(fn: Any) -> Any:
     try:
-        if name == "get_pod_status":
-            p = core_v1.read_namespaced_pod(name=pod, namespace=ns)
-            cs = p.status.container_statuses[0] if p.status.container_statuses else None
-            reason, exit_code, restart_count = "", 0, 0
-            if cs:
-                restart_count = cs.restart_count
-                if cs.state.waiting:
-                    reason = cs.state.waiting.reason or ""
-                elif cs.state.terminated:
-                    reason = cs.state.terminated.reason or ""
-                    exit_code = cs.state.terminated.exit_code or 0
-            return {
-                "pod": pod, "namespace": ns,
-                "phase": p.status.phase or "Unknown",
-                "ready": cs.ready if cs else False,
-                "restart_count": restart_count,
-                "reason": reason,
-                "exit_code": exit_code,
-                "node": p.spec.node_name or "unknown",
-            }
-
-        if name == "get_pod_logs":
-            logs = None
-            error_msg = None
-            try:
-                logs = core_v1.read_namespaced_pod_log(name=pod, namespace=ns, tail_lines=lines, previous=True)
-            except Exception as e:
-                error_msg = str(e)
-            if not logs:
-                try:
-                    logs = core_v1.read_namespaced_pod_log(name=pod, namespace=ns, tail_lines=lines)
-                except Exception as e:
-                    error_msg = str(e)
-            return {"logs": logs or f"(no logs — {error_msg})", "lines": lines}
-
-        if name == "get_pod_events":
-            evts = core_v1.list_namespaced_event(namespace=ns, field_selector=f"involvedObject.name={pod}")
-            return {
-                "events": [
-                    {"type": e.type, "reason": e.reason, "message": e.message, "count": e.count}
-                    for e in evts.items
-                ]
-            }
-
-        if name == "get_deployment_status":
-            d = apps_v1.read_namespaced_deployment(name=dep, namespace=ns)
-            s = d.status
-            return {
-                "deployment": dep, "namespace": ns,
-                "desired": d.spec.replicas or 0,
-                "ready": s.ready_replicas or 0,
-                "available": s.available_replicas or 0,
-                "unavailable": s.unavailable_replicas or 0,
-                "strategy": d.spec.strategy.type if d.spec.strategy else "RollingUpdate",
-            }
-
-        if name == "list_pods":
-            label = args.get("label_selector")
-            kwargs = {"namespace": ns}
-            if label:
-                kwargs["label_selector"] = label
-            pods = core_v1.list_namespaced_pod(**kwargs)
-            return {
-                "pods": [
-                    {
-                        "name": p.metadata.name,
-                        "phase": p.status.phase,
-                        "ready": all(cs.ready for cs in (p.status.container_statuses or [])),
-                        "restarts": sum(cs.restart_count for cs in (p.status.container_statuses or [])),
-                        "node": p.spec.node_name,
-                    }
-                    for p in pods.items
-                ]
-            }
-
-        if name == "restart_pod":
-            core_v1.delete_namespaced_pod(name=pod, namespace=ns)
-            return {
-                "success": True,
-                "message": f"Pod {pod} deleted — Kubernetes is rescheduling",
-                "expected_recovery_time": "30-60 seconds",
-            }
-
-        if name == "scale_deployment":
-            replicas = args.get("replicas", 1)
-            apps_v1.patch_namespaced_deployment_scale(
-                name=dep, namespace=ns, body={"spec": {"replicas": replicas}}
-            )
-            return {"success": True, "message": f"Deployment {dep} scaled to {replicas} replicas"}
-
-        if name == "get_namespace_events":
-            event_type = args.get("event_type", "Warning")
-            evts = core_v1.list_namespaced_event(namespace=ns)
-            return {
-                "events": [
-                    {"type": e.type, "reason": e.reason, "message": e.message,
-                     "object": e.involved_object.name, "count": e.count}
-                    for e in evts.items if e.type == event_type
-                ]
-            }
-
-        return {"error": f"Unknown tool: {name}"}
-
+        core_v1, apps_v1 = _k8s()
     except Exception as e:
-        return {"error": str(e)}
+        _k8s.cache_clear()
+        return {"error": f"Kubernetes unavailable: {e}"}
+    try:
+        return fn(core_v1, apps_v1)
+    except Exception as e:
+        return {"error": str(e).splitlines()[0]}
 
 
-# ── Entry point ───────────────────────────────────────────────────────────────
+def _pod_summary(pod: Any) -> dict[str, Any]:
+    statuses = pod.status.container_statuses or []
+    reason = ""
+    for cs in statuses:
+        state = cs.state
+        if state and state.waiting and state.waiting.reason:
+            reason = state.waiting.reason
+        elif state and state.terminated and state.terminated.reason:
+            reason = state.terminated.reason
+    return {
+        "name": pod.metadata.name,
+        "namespace": pod.metadata.namespace,
+        "phase": pod.status.phase or "Unknown",
+        "ready": bool(statuses) and all(cs.ready for cs in statuses),
+        "restarts": sum(cs.restart_count for cs in statuses),
+        "reason": reason,
+        "node": pod.spec.node_name,
+    }
 
-async def main():
-    async with stdio_server() as (read_stream, write_stream):
-        await server.run(read_stream, write_stream, server.create_initialization_options())
+
+def _cluster_changes_blocked() -> dict[str, Any] | None:
+    if ALLOW_CLUSTER_CHANGES:
+        return None
+    return {
+        "error": "Cluster changes are disabled for this MCP server.",
+        "hint": "Set MCP_ALLOW_CLUSTER_CHANGES=true in the server's environment to allow them.",
+    }
+
+
+# ── incidents (AutoResolve API) ───────────────────────────────────────────────
+
+
+@mcp.tool(annotations=READ_ONLY)
+def list_incidents(severity: str = "", status: str = "", limit: int = 20) -> Any:
+    """List recent incidents, newest first. Filter by severity (low|medium|high|critical)
+    and/or status (triggered|acknowledged|resolved)."""
+    params: dict[str, Any] = {"page_size": max(1, min(limit, 100))}
+    if severity:
+        params["severity"] = severity
+    if status:
+        params["status"] = status
+    data = _api("GET", "/api/v1/incidents/", params=params)
+    if "error" in data:
+        return data
+    return {
+        "total": data.get("total"),
+        "incidents": [
+            {k: i.get(k) for k in ("id", "title", "severity", "status", "service_name", "created_at")}
+            for i in data.get("incidents", [])
+        ],
+    }
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_active_incidents() -> Any:
+    """Incidents that are not resolved yet."""
+    data = _api("GET", "/api/v1/incidents/", params={"page_size": 100})
+    if "error" in data:
+        return data
+    active = [i for i in data.get("incidents", []) if i.get("status") not in ("resolved", "closed")]
+    return {
+        "active": len(active),
+        "incidents": [
+            {k: i.get(k) for k in ("id", "title", "severity", "status", "service_name", "created_at")}
+            for i in active
+        ],
+    }
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_incident(incident_id: str) -> Any:
+    """Full incident record: metadata, timeline, actions taken and AI analysis."""
+    return _api("GET", f"/api/v1/incidents/{incident_id}")
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_incident_analysis(incident_id: str) -> Any:
+    """The AI analysis for an incident: summary, strategy, tools run and fix verification.
+    Returns status "pending" while analysis is still running."""
+    return _api("GET", f"/api/v1/incidents/{incident_id}/analysis")
+
+
+@mcp.tool(annotations=WRITES)
+def create_incident(
+    title: str,
+    service_name: str,
+    severity: str = "high",
+    description: str = "",
+    namespace: str = "",
+    pod_name: str = "",
+) -> Any:
+    """Create an incident. If AI analysis is on, the agent investigates it in the
+    background (usually under 30s); read the result with get_incident_analysis."""
+    metadata = {k: v for k, v in {"namespace": namespace, "pod_name": pod_name}.items() if v}
+    return _api(
+        "POST",
+        "/api/v1/incidents/",
+        json={
+            "title": title,
+            "description": description or f"Incident for {service_name}",
+            "severity": severity,
+            "service_name": service_name,
+            "alert_source": "mcp",
+            "metadata": metadata,
+        },
+    )
+
+
+# ── Prometheus ────────────────────────────────────────────────────────────────
+
+
+@mcp.tool(annotations=READ_ONLY)
+def query_prometheus(promql: str) -> Any:
+    """Run an instant PromQL query. Returns up to 50 series."""
+    try:
+        response = httpx.get(f"{PROMETHEUS_URL}/api/v1/query", params={"query": promql}, timeout=10.0)
+        data = response.json()
+    except (httpx.HTTPError, ValueError) as e:
+        return {"error": f"Prometheus unreachable at {PROMETHEUS_URL}: {e}"}
+    if data.get("status") != "success":
+        return {"error": data.get("error", "query failed")}
+    series = data["data"]["result"]
+    return {
+        "query": promql,
+        "series": len(series),
+        "results": [{"metric": s.get("metric", {}), "value": s.get("value", [None, None])[1]} for s in series[:50]],
+    }
+
+
+# ── Kubernetes (read) ─────────────────────────────────────────────────────────
+
+
+@mcp.tool(annotations=READ_ONLY)
+def list_pods(namespace: str = "default", label_selector: str = "") -> Any:
+    """Pods in a namespace with phase, readiness, restarts and crash reason."""
+    def run(core_v1: Any, _: Any) -> Any:
+        kwargs = {"label_selector": label_selector} if label_selector else {}
+        return {"pods": [_pod_summary(p) for p in core_v1.list_namespaced_pod(namespace, **kwargs).items]}
+
+    return _k8s_call(run)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_pod_status(pod_name: str, namespace: str = "default") -> Any:
+    """One pod's phase, readiness, restart count and crash reason."""
+    return _k8s_call(lambda core_v1, _: _pod_summary(core_v1.read_namespaced_pod(pod_name, namespace)))
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_pod_logs(pod_name: str, namespace: str = "default", lines: int = 50, previous: bool = False) -> Any:
+    """The last log lines of a pod. Set previous=true to read the crashed container."""
+    def run(core_v1: Any, _: Any) -> Any:
+        logs = core_v1.read_namespaced_pod_log(pod_name, namespace, tail_lines=lines, previous=previous)
+        return {"pod": pod_name, "namespace": namespace, "previous": previous, "logs": logs}
+
+    return _k8s_call(run)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_pod_events(pod_name: str, namespace: str = "default") -> Any:
+    """Events for a pod: scheduling failures, OOM kills, image pull errors, back-offs."""
+    def run(core_v1: Any, _: Any) -> Any:
+        events = core_v1.list_namespaced_event(namespace, field_selector=f"involvedObject.name={pod_name}")
+        return {"events": [{"type": e.type, "reason": e.reason, "message": e.message, "count": e.count}
+                           for e in events.items]}
+
+    return _k8s_call(run)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_namespace_events(namespace: str = "default", event_type: str = "Warning") -> Any:
+    """Recent events in a namespace, filtered by type (Warning or Normal)."""
+    def run(core_v1: Any, _: Any) -> Any:
+        events = core_v1.list_namespaced_event(namespace)
+        return {"events": [{"type": e.type, "reason": e.reason, "message": e.message,
+                            "object": e.involved_object.name, "count": e.count}
+                           for e in events.items if e.type == event_type]}
+
+    return _k8s_call(run)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_deployment_status(deployment_name: str, namespace: str = "default") -> Any:
+    """Desired, ready, available and unavailable replica counts for a deployment."""
+    def run(_: Any, apps_v1: Any) -> Any:
+        d = apps_v1.read_namespaced_deployment(deployment_name, namespace)
+        s = d.status
+        return {"deployment": deployment_name, "namespace": namespace, "desired": d.spec.replicas or 0,
+                "ready": s.ready_replicas or 0, "available": s.available_replicas or 0,
+                "unavailable": s.unavailable_replicas or 0}
+
+    return _k8s_call(run)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_cluster_health() -> Any:
+    """Per-namespace pod counts (running, pending, crashing) and the crashing pods."""
+    def run(core_v1: Any, _: Any) -> Any:
+        summary: dict[str, Any] = {}
+        for pod in core_v1.list_pod_for_all_namespaces().items:
+            p = _pod_summary(pod)
+            ns = summary.setdefault(p["namespace"], {"running": 0, "pending": 0, "crashing": [], "total": 0})
+            ns["total"] += 1
+            if p["reason"] in CRASH_REASONS:
+                ns["crashing"].append({k: p[k] for k in ("name", "reason", "restarts")})
+            elif p["phase"] == "Running":
+                ns["running"] += 1
+            elif p["phase"] == "Pending":
+                ns["pending"] += 1
+        return {"namespaces": summary}
+
+    return _k8s_call(run)
+
+
+# ── Kubernetes (changes; off unless MCP_ALLOW_CLUSTER_CHANGES=true) ───────────
+
+
+@mcp.tool(annotations=CHANGES_CLUSTER)
+def restart_pod(pod_name: str, namespace: str = "default") -> Any:
+    """Delete a pod so its controller reschedules it. Requires MCP_ALLOW_CLUSTER_CHANGES=true."""
+    if blocked := _cluster_changes_blocked():
+        return blocked
+
+    def run(core_v1: Any, _: Any) -> Any:
+        core_v1.delete_namespaced_pod(pod_name, namespace)
+        return {"success": True, "message": f"Pod {pod_name} deleted; Kubernetes is rescheduling it"}
+
+    return _k8s_call(run)
+
+
+@mcp.tool(annotations=CHANGES_CLUSTER)
+def scale_deployment(deployment_name: str, replicas: int, namespace: str = "default") -> Any:
+    """Set a deployment's replica count. Requires MCP_ALLOW_CLUSTER_CHANGES=true."""
+    if blocked := _cluster_changes_blocked():
+        return blocked
+    if not 0 <= replicas <= 50:
+        return {"error": "replicas must be between 0 and 50"}
+
+    def run(_: Any, apps_v1: Any) -> Any:
+        apps_v1.patch_namespaced_deployment_scale(deployment_name, namespace, {"spec": {"replicas": replicas}})
+        return {"success": True, "message": f"Deployment {deployment_name} scaled to {replicas} replicas"}
+
+    return _k8s_call(run)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    mcp.run()

@@ -433,7 +433,7 @@ class SystemStatus(BaseModel):
 # Settings Models
 class AISettings(BaseModel):
     """AI configuration settings."""
-    model: str = "claude-3-5-sonnet"
+    model: str = "gemini-3.5-flash-lite"
     additional_context: str = ""
     auto_analyze: bool = True
     confidence_threshold: float = 0.8
@@ -456,11 +456,6 @@ class SecuritySettings(BaseModel):
     session_timeout_minutes: int = 480
     ip_whitelist: list[str] = []
 
-class APIKeySettings(BaseModel):
-    """API keys and authentication."""
-    anthropic_api_key: str = ""
-    webhook_url: str = ""
-    webhook_secret: str = ""
 
 class NotificationSettings(BaseModel):
     """Notification preferences."""
@@ -490,7 +485,6 @@ class GlobalSettings(BaseModel):
     ai: AISettings = AISettings()
     alerts: AlertSettings = AlertSettings()
     security: SecuritySettings = SecuritySettings()
-    api_keys: APIKeySettings = APIKeySettings()
     notifications: NotificationSettings
     automation: AutomationSettings
     integrations: dict[str, IntegrationConfig] = {}

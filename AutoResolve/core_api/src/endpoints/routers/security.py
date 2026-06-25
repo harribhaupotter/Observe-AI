@@ -1,4 +1,8 @@
-"""Security and audit trail API endpoints."""
+"""Security and audit trail API endpoints.
+
+Demo data: responses are generated sample values (header X-Data-Source: demo),
+not measurements from your cluster.
+"""
 
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -13,10 +17,11 @@ from src.endpoints.schemas import (
     AuditLogList,
     SuccessResponse,
 )
+from src.endpoints.demo import DEMO_TAG
 from src.helpers import get_logger
 
 logger = get_logger(__name__)
-router = APIRouter(prefix="/security", tags=["security"])
+router = APIRouter(prefix="/security", tags=["security", DEMO_TAG])
 
 # Mock audit log storage
 AUDIT_LOGS: list[AuditLogEntry] = []

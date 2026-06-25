@@ -100,13 +100,6 @@ class LogStreamManager:
                 del self.clients[client_id]
                 self.logger.info(f"Client unsubscribed: {client_id}")
 
-    def _get_queue(self, client_id: str) -> asyncio.Queue | None:
-        """Return just the queue for a client (handles old and new storage format)."""
-        val = self.clients.get(client_id)
-        if val is None:
-            return None
-        return val[0] if isinstance(val, tuple) else val
-
     def create_log_entry(
         self,
         message: str,
@@ -185,16 +178,12 @@ async def agent_log_generator(
 
 def create_sse_response(request: Request, client_id: str, anomaly_identifier: str | None = None) -> EventSourceResponse:
     """Create an SSE response for streaming agent logs."""
-    # Get origin from request headers for CORS
-    origin = request.headers.get("origin", "http://localhost:3000")
-
+    # CORS is handled by the app's CORSMiddleware (CORS_ORIGINS); do not echo
+    # the request Origin here, which would let any website read the stream.
     return EventSourceResponse(
         agent_log_generator(request, client_id, anomaly_identifier),
         headers={
             "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
             "X-Accel-Buffering": "no",  # Disable Nginx buffering
-            "Access-Control-Allow-Origin": origin,
-            "Access-Control-Allow-Credentials": "true",
         }
     )

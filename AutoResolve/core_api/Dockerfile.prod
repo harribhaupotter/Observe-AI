@@ -1,55 +1,25 @@
-# Production Dockerfile for core_api
-FROM python:3.11-slim
-
+# Production image for the AutoResolve API: no source mount, no reload,
+# runs as an unprivileged user.
+FROM python:3.12-slim AS build
+COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1
 WORKDIR /app
-
-# Install system dependencies including Node.js for MCP server
-RUN apt-get update && apt-get install -y \
-    gcc \
-    curl \
-    gnupg \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install Node.js (required for kubernetes-mcp-server via npx)
-RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
-    && apt-get install -y nodejs \
-    && npm install -g npm@latest \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install uv
-RUN pip install uv
-
-# Copy dependency files
 COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
 
-# Install dependencies
-RUN uv sync --frozen --no-dev
-
-# Copy application code
-COPY . .
-
-# Create non-root user with .kube directory for kubeconfig
-RUN useradd -m -u 1000 appuser && \
-    mkdir -p /home/appuser/.kube && \
-    chown -R appuser:appuser /app /home/appuser/.kube
-USER appuser
-
-# Set KUBECONFIG environment variable
-ENV KUBECONFIG=/home/appuser/.kube/config
-
-# Install kubectl for k8s operations
-USER root
-RUN curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" \
-    && chmod +x kubectl \
-    && mv kubectl /usr/local/bin/
-USER appuser
-
-# Expose port
+FROM python:3.12-slim
+ARG KUBECTL_VERSION=v1.37.0
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && curl -fsSLo /usr/local/bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" \
+    && chmod +x /usr/local/bin/kubectl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --home /app autoresolve
+COPY --from=build /opt/venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH" PYTHONUNBUFFERED=1
+WORKDIR /app
+COPY --chown=autoresolve api_server.py mcp_server.py ./
+COPY --chown=autoresolve src ./src
+USER autoresolve
 EXPOSE 8000
-
-# Health check
-HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
-  CMD curl -f http://localhost:8000/health || exit 1
-
-# Run the FastAPI application
-CMD ["uv", "run", "uvicorn", "api_server:app", "--host", "0.0.0.0", "--port", "8000"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s CMD curl -fsS http://127.0.0.1:8000/health || exit 1
+CMD ["uvicorn", "api_server:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--proxy-headers"]
