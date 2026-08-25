@@ -1,0 +1,85 @@
+/*
+ * Design tokens. Components use these names, never raw values.
+ * Flat dark surfaces, one accent, severity colours that always appear
+ * next to a text label (never colour alone).
+ */
+:root {
+  /* Surfaces */
+  --bg: #0b1120;
+  --surface: #111a2c;
+  --surface-raised: #172238;
+  --surface-hover: #1c2942;
+  --border: #233049;
+  --border-strong: #334155;
+
+  /* Text (all >= 4.5:1 on --surface) */
+  --text: #f1f5f9;
+  --text-muted: #94a3b8;
+  --text-subtle: #8190a6;
+
+  /* Accent: primary actions and focus */
+  --accent: #22c55e;
+  --accent-hover: #4ade80;
+  --on-accent: #052e16;
+  --focus-ring: #7dd3fc;
+
+  /* Semantic */
+  --danger: #f87171;
+  --danger-bg: rgba(248, 113, 113, 0.1);
+  --danger-border: rgba(248, 113, 113, 0.35);
+  --warning: #fbbf24;
+  --warning-bg: rgba(251, 191, 36, 0.1);
+  --success: #4ade80;
+  --success-bg: rgba(74, 222, 128, 0.1);
+  --info: #7dd3fc;
+  --info-bg: rgba(125, 211, 252, 0.1);
+
+  /* Severity */
+  --sev-critical: #f87171;
+  --sev-high: #fb923c;
+  --sev-medium: #fbbf24;
+  --sev-low: #94a3b8;
+
+  /* Type */
+  --font-sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
+
+  /* Space (4px grid, dense dashboard scale) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  --radius-sm: 4px;
+  --radius: 6px;
+  --radius-lg: 8px;
+
+  --shadow-overlay: 0 12px 32px rgba(2, 6, 23, 0.6);
+
+  --duration-fast: 120ms;
+  --duration: 180ms;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+
+  --z-sticky: 10;
+  --z-overlay: 40;
+  --z-toast: 50;
+
+  --sidebar-width: 224px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0ms;
+    --duration: 0ms;
+  }
+}
