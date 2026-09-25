@@ -3,12 +3,12 @@
 # simulate_incidents.sh — AutoResolve Real-World Incident Simulator
 # =============================================================================
 # Injects deterministic Kubernetes failures into a running kind cluster,
-# posts them directly to the AutoResolve API (no PagerDuty required),
+# posts them directly to the AutoResolve incident webhook,
 # watches the AI agent analyse and auto-fix each one.
 #
-# Scenarios match test_5_scenarios.py exactly — same titles, descriptions,
+# Each scenario uses fixed titles, descriptions,
 # service names, severity, alert_source, and metadata fields.
-# The difference: real K8s workloads are created first so the backend gets
+# Real K8s workloads are created first so the backend gets
 # real pod names and real K8s API / Prometheus data instead of simulation.
 #
 # Usage:
@@ -646,7 +646,7 @@ cat <<'BANNER'
  / _ \ || / _|  _/ _ \| |_) / -_)(_-</ _ \ \ \ / / -_)
 /_/ \_\_,_\__|\__\___/|____/\___/___/\___/_|\_V_/\__|
 
-  Incident Simulator  ·  no PagerDuty required
+  Incident Simulator
 BANNER
 echo -e "${NC}"
 

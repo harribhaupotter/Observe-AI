@@ -1,210 +1,36 @@
+# Secrets: never commit
+.env
+.env.*
+!.env.example
+kubeconfig*
+*.pem
+*.key
+
+# Runtime data mounted by docker compose
+logs/
+backups/
+ssl/
+
 # Python
 __pycache__/
 *.py[cod]
-*$py.class
-*.pyc
-*.pyo
-*.pyd
-.Python
-*.so
-.pytest_cache/
-*.egg-info/
-dist/
-build/
 .venv/
-venv/
-env/
-ENV/
-
-# Backend specific
-core_api/.env
-core_api/.env.*
-core_api/*.env
-core_api/.uv/
-core_api/*.log
-core_api/.mypy_cache/
-core_api/.ruff_cache/
-core_api/.coverage
-core_api/htmlcov/
-core_api/*.pyo
-core_api/*.pyd
-core_api/.Python
-core_api/pip-log.txt
-core_api/pip-delete-this-directory.txt
-core_api/.tox/
-core_api/.nox/
-core_api/.eggs/
-core_api/*.egg
-core_api/*.egg-info/
-core_api/.installed.cfg
-core_api/develop-eggs/
-core_api/downloads/
-core_api/eggs/
-core_api/.eggs/
-core_api/lib/
-core_api/lib64/
-core_api/parts/
-core_api/sdist/
-core_api/var/
-core_api/wheels/
-core_api/*.manifest
-core_api/*.spec
-
-# Frontend Node.js
-web_ui/node_modules/
-web_ui/.next/
-web_ui/.env
-web_ui/.env.*
-web_ui/*.env
-web_ui/.vercel
-web_ui/out/
-web_ui/*.log
-web_ui/npm-debug.log*
-web_ui/yarn-debug.log*
-web_ui/yarn-error.log*
-
-# IDEs
-.vscode/
-*.code-workspace
-
-# Claude settings
-.claude/
-settings.local.json
-
-# macOS
-.DS_Store
-.AppleDouble
-.LSOverride
-
-# Windows
-Thumbs.db
-Thumbs.db:encryptable
-ehthumbs.db
-ehthumbs_vista.db
-*.stackdump
-[Dd]esktop.ini
-$RECYCLE.BIN/
-*.lnk
-.terraform/
-# Linux
-*~
-.fuse_hidden*
-.directory
-.Trash-*
-.nfs*
-
-# Project specific
-*.log
-*.pyc
-*.pid
-*.seed
-*.pid.lock
-
-# Python cache (global)
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
-*.pyc
-*.pyo
-*.pyd
-.mypy_cache/
 .pytest_cache/
+.mypy_cache/
 .ruff_cache/
+*.egg-info/
 .coverage
-.coverage.*
 htmlcov/
-.tox/
-.nox/
-*.cover
-*.py,cover
-.hypothesis/
-.prof
-*.sage.py
-.ipynb_checkpoints/
-profile_default/
-ipython_config.py
-.pdm.toml
-__pypackages__/
-celerybeat-schedule
-celerybeat.pid
-*.log
-local_settings.py
-db.sqlite3
-db.sqlite3-journal
-instance/
-.webassets-cache
-.scrapy
-docs/_build/
-target/
-.pytype/
-.cython_debug/
 
-# GitHub MCP Server - NOW TRACKED IN REPO
-# github-mcp-server
-# github-mcp-server.exe
-# github-mcp-server-*
-# /oncall/github-mcp-server/
-# ../github-mcp-server/
-# **/github-mcp-server
+# Node (dashboard)
+node_modules/
+dist/
+coverage/
 
-# Repository cache for offline access
-/tmp/oncall_repos/
-cache/
-repos_cache/
-*.git-cache/
-
-# UV
-.uv/
-
-# Temporary files
-*.tmp
-*.temp
-*.swp
-*.swo
-*~
-
-.claude/settings.local.json
-# OS
+# Editors and OS
+.vscode/
+.idea/
+*.code-workspace
 .DS_Store
 Thumbs.db
-
-# Root level
-.env
-.env.*
-*.env
-!.env.example
-!.env.*.example
 *.log
-.cache/
-tmp/
-temp/
-
-# Terraform
-.terraform/
-.terraform.lock.hcl
-*.tfstate
-*.tfstate.*
-*.tfvars
-*.tfplan
-*.tfplan.*
-crash.log
-override.tf
-override.tf.json
-*_override.tf
-*_override.tf.json
-.terraformrc
-terraform.rc
-
-# Kubernetes configs
-kubeconfig*
-*.kubeconfig
-*kubeconfig.yaml
-*kubeconfig.yml
-
-aws/
-*.zip
-node_modules/k8s/oauth2-proxy.yaml
-core_api/node_modules/
-web_ui/public/
