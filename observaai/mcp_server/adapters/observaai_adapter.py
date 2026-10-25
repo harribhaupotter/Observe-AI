@@ -3,7 +3,12 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from observaai.ci import pr_analysis
+from observaai import artifacts as _artifacts
+from observaai import commands as _commands
+from observaai import diff as _diff
+from observaai import github as _github
+from observaai import pipeline as _pipeline
+from observaai import provisioning as _provisioning
 
 
 def _build_commands(
@@ -45,7 +50,7 @@ def _build_diff_summary(files: dict[str, dict], diff_text: str) -> dict[str, Any
 
 
 def analyze_pr_observability(repo: str, pr_number: int) -> dict[str, Any]:
-    files, gaps, dashboards, alerts = pr_analysis.analyze_pr_observability(repo, pr_number)
+    files, gaps, dashboards, alerts = _pipeline.analyze_pr_observability(repo, pr_number)
     return {
         "repo": repo,
         "pr_number": pr_number,
@@ -67,10 +72,10 @@ def generate_dashboard_bundle(
     service_name: str | None = None,
     mode: str | None = None,
 ) -> dict[str, Any]:
-    _, _, dashboards, alerts = pr_analysis.analyze_pr_observability(repo, pr_number)
+    _, _, dashboards, alerts = _pipeline.analyze_pr_observability(repo, pr_number)
     selected_service_name = service_name or os.environ.get("OBSERVA_SERVICE_NAME", "")
     requested_mode = (mode or "artifact").strip().lower()
-    provisioning = pr_analysis.build_artifact_bundle(
+    provisioning = _artifacts.build_artifact_bundle(
         pr_number=pr_number,
         service_name=selected_service_name,
         commands=_build_commands(
@@ -115,8 +120,8 @@ def provision_grafana_resources(
     create_dashboards: bool = True,
     create_alerts: bool = True,
 ) -> dict[str, Any]:
-    _, _, dashboards, alerts = pr_analysis.analyze_pr_observability(repo, pr_number)
-    provisioning = pr_analysis.provision_grafana_resources(
+    _, _, dashboards, alerts = _pipeline.analyze_pr_observability(repo, pr_number)
+    provisioning = _provisioning.provision_grafana_resources(
         pr_number=pr_number,
         service_name=os.environ.get("OBSERVA_SERVICE_NAME", ""),
         commands=_build_commands(
@@ -142,9 +147,9 @@ def provision_grafana_resources(
 
 def get_pr_details(repo: str, pr_number: int) -> dict[str, Any]:
     token = os.environ.get("GITHUB_TOKEN", "")
-    metadata = pr_analysis.fetch_pr_metadata(repo, pr_number, token)
-    diff_text = pr_analysis.fetch_pr_diff(repo, pr_number, token)
-    files = pr_analysis.parse_diff(diff_text)
+    metadata = _github.fetch_pr_metadata(repo, pr_number, token)
+    diff_text = _github.fetch_pr_diff(repo, pr_number, token)
+    files = _diff.parse_diff(diff_text)
 
     head = metadata.get("head", {}) if isinstance(metadata.get("head"), dict) else {}
     base = metadata.get("base", {}) if isinstance(metadata.get("base"), dict) else {}
@@ -165,7 +170,7 @@ def get_pr_details(repo: str, pr_number: int) -> dict[str, Any]:
 
 
 def parse_comment_command(comment_body: str) -> dict[str, Any]:
-    commands = pr_analysis.detect_comment_commands(comment_body)
+    commands = _commands.detect_comment_commands(comment_body)
     return {
         "comment_body": comment_body,
         "commands": commands,

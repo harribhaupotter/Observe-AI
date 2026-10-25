@@ -74,7 +74,7 @@ class PrAnalysisTests(unittest.TestCase):
         alerts = [
             {
                 "name": "HighErrorRate",
-                "expr": "rate(service_requests_total{status=~\"5..\"}[5m]) > 0.05",
+                "expr": 'rate(service_requests_total{status=~"5.."}[5m]) > 0.05',
                 "for": "5m",
                 "severity": "warning",
                 "summary": "High error rate",
@@ -114,8 +114,8 @@ class PrAnalysisTests(unittest.TestCase):
         response.status_code = 404
         response.text = '{"message":"Not Found"}'
 
-        with mock.patch("observaai.ci.pr_analysis.gh_request", return_value=response):
-            with mock.patch("observaai.ci.pr_analysis.fetch_pr_diff_with_gh", return_value="diff --git a/x b/x"):
+        with mock.patch("observaai.github.gh_request", return_value=response):
+            with mock.patch("observaai.github.fetch_pr_diff_with_gh", return_value="diff --git a/x b/x"):
                 diff = pr_analysis.fetch_pr_diff("owner/repo", 8, "")
 
         self.assertEqual(diff, "diff --git a/x b/x")
@@ -124,7 +124,7 @@ class PrAnalysisTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"OBSERVAAI_MODE": "demo"}, clear=True):
             connection = pr_analysis.resolve_grafana_connection("demo")
 
-        self.assertEqual(connection.url, "http://localhost:3001")
+        self.assertEqual(connection.url, "http://localhost:3002")
         self.assertEqual(connection.preferred_uid, "prometheus")
         self.assertEqual(connection.basic_auth, ("admin", "admin"))
         self.assertTrue(connection.is_configured)

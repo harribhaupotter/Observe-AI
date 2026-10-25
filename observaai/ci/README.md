@@ -1,5 +1,7 @@
 # ObservaAI PR Analysis
 
+The code lives in the `observaai` package at the repository root (`python -m observaai`, or the `observaai` console script). `observaai/ci/pr_analysis.py` is kept as a thin entry point for existing workflows.
+
 This workflow analyzes PR diffs for observability gaps and posts PR review comments.
 
 It also supports PR comment commands:
@@ -18,7 +20,7 @@ It also supports PR comment commands:
 
 ## Optional Variables
 - `GEMINI_API_BASE` (default: `https://generativelanguage.googleapis.com/v1beta`)
-- `GEMINI_MODEL` (default: `gemini-2.5-flash`)
+- `GEMINI_MODEL` (default: `gemini-3.5-flash-lite`)
 - `GRAFANA_URL` (for example `https://your-stack.grafana.net`)
 - `GRAFANA_DATASOURCE_UID` (optional, auto-discovered if omitted)
 - `OBSERVAAI_MODE` (`auto`, `real`, `artifact`, `demo`; default: `auto`)
@@ -49,7 +51,7 @@ The comment response includes the output mode, datasource assumption, metric pre
 ### Demo Mode
 Set `OBSERVAAI_MODE=demo` to prefer local demo Grafana settings. Demo mode now supports either a bearer token or local basic auth credentials. By default it assumes:
 
-- `OBSERVAAI_DEMO_GRAFANA_URL=http://localhost:3001`
+- `OBSERVAAI_DEMO_GRAFANA_URL=http://localhost:3002`
 - `OBSERVAAI_DEMO_GRAFANA_USER=admin`
 - `OBSERVAAI_DEMO_GRAFANA_PASSWORD=admin`
 - `OBSERVAAI_DEMO_GRAFANA_DATASOURCE_UID=prometheus`
@@ -67,7 +69,7 @@ chmod +x observaai/demo/start-demo.sh observaai/demo/stop-demo.sh
 
 This starts:
 
-- Grafana at `http://localhost:3001`
+- Grafana at `http://localhost:3002`
 - Prometheus at `http://localhost:9091`
 - a fake metrics app at `http://localhost:18080/metrics`
 
@@ -78,9 +80,9 @@ export OBSERVAAI_MODE=demo
 export OBSERVA_SERVICE_NAME=observaai-demo
 export OBSERVA_DEFAULT_METRIC_PREFIX=service
 
-python observaai/ci/pr_analysis.py \
-  --repo BrawlerXull/Cummins-Hack \
-  --pr 8 \
+python -m observaai \
+  --repo owner/repo \
+  --pr 123 \
   --mode comment-command \
   --comment-body "/observaai dashboard create demo"
 ```
@@ -89,10 +91,10 @@ The CLI response should include a local Grafana dashboard URL. Open that link an
 
 ## CLI Usage
 
-You can run the same comment-command path locally without a GitHub issue comment event:
+You can run the same comment-command path locally without a GitHub issue comment event. Install the package once with `pip install -e '.[dev]'` from the repository root, then:
 
 ```bash
-python observaai/ci/pr_analysis.py \
+python -m observaai \
   --repo owner/repo \
   --pr 123 \
   --mode comment-command \

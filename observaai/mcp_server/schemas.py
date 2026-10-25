@@ -231,7 +231,7 @@ class JSONRPCResponse:
     jsonrpc: str = "2.0"
 
     def to_dict(self) -> dict[str, Any]:
-        payload = {"jsonrpc": self.jsonrpc, "id": self.request_id}
+        payload: dict[str, Any] = {"jsonrpc": self.jsonrpc, "id": self.request_id}
         if self.error is not None:
             payload["error"] = self.error.to_dict()
         else:

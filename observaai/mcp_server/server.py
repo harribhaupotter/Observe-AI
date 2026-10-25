@@ -5,8 +5,18 @@ import logging
 import sys
 from typing import Any, TextIO
 
-from observaai.mcp_server.schemas import JSONRPCError, JSONRPCRequest, JSONRPCResponse, SchemaValidationError
-from observaai.mcp_server.tools import ToolNotFoundError, build_manifest, call_tool, list_tools
+from observaai.mcp_server.schemas import (
+    JSONRPCError,
+    JSONRPCRequest,
+    JSONRPCResponse,
+    SchemaValidationError,
+)
+from observaai.mcp_server.tools import (
+    ToolNotFoundError,
+    build_manifest,
+    call_tool,
+    list_tools,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +121,7 @@ def serve(reader: TextIO = sys.stdin, writer: TextIO = sys.stdout) -> int:
         line = raw_line.strip()
         if not line:
             continue
+        response: dict[str, Any] | None
         try:
             payload = json.loads(line)
         except json.JSONDecodeError as exc:

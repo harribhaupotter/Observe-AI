@@ -1,13 +1,13 @@
 # ObservaAI MCP Server
 
-This package exposes ObservaAI and review-agent capabilities over a pragmatic JSON-RPC style protocol on stdin/stdout.
+This package exposes ObservaAI and review-agent capabilities over a small line-delimited JSON-RPC protocol on stdin/stdout. It is a custom protocol, not the official MCP SDK; AutoResolve's server (`AutoResolve/core_api/mcp_server.py`) is the one built on the official SDK.
 
 The server is intentionally thin:
 
 - `server.py` handles stdio transport and request routing.
 - `tools.py` defines the manifest and tool registry.
 - `schemas.py` validates request payloads with dataclasses.
-- `adapters/observaai_adapter.py` wraps `observaai.ci.pr_analysis`.
+- `adapters/observaai_adapter.py` wraps the `observaai` package modules (`pipeline`, `artifacts`, `provisioning`, `github`, `commands`).
 - `adapters/review_agent_adapter.py` wraps `pr-review-rag-agent/src/review_agent`.
 
 Business logic stays in the existing products. The MCP layer adapts those entry points and returns structured JSON.

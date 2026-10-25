@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
-from typing import Any, Callable
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
 
 from observaai.mcp_server import __version__
 from observaai.mcp_server.adapters import observaai_adapter, review_agent_adapter

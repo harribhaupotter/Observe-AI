@@ -72,9 +72,7 @@ class MCPServerTests(unittest.TestCase):
     def test_tools_list_returns_named_tools_object(self):
         server = MCPServer()
 
-        response = server.handle_request(
-            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
-        )
+        response = server.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
 
         self.assertIn("tools", response["result"])
         self.assertTrue(any(tool["name"] == "parse_comment_command" for tool in response["result"]["tools"]))
@@ -88,9 +86,7 @@ class MCPServerTests(unittest.TestCase):
         templates_response = server.handle_request(
             {"jsonrpc": "2.0", "id": 4, "method": "resources/templates/list", "params": {}}
         )
-        prompts_response = server.handle_request(
-            {"jsonrpc": "2.0", "id": 5, "method": "prompts/list", "params": {}}
-        )
+        prompts_response = server.handle_request({"jsonrpc": "2.0", "id": 5, "method": "prompts/list", "params": {}})
 
         self.assertEqual(resources_response["result"], {"resources": []})
         self.assertEqual(templates_response["result"], {"resourceTemplates": []})
@@ -99,9 +95,7 @@ class MCPServerTests(unittest.TestCase):
     def test_initialized_notification_returns_no_response(self):
         server = MCPServer()
 
-        response = server.handle_request(
-            {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}
-        )
+        response = server.handle_request({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
 
         self.assertIsNone(response)
 

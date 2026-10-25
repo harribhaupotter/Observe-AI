@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-from http.server import BaseHTTPRequestHandler, HTTPServer
 import math
 import time
-
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 START_TIME = time.time()
 
@@ -73,10 +72,10 @@ class DemoHandler(BaseHTTPRequestHandler):
             return
 
         body = (
-            "<html><body><h1>ObservaAI Demo Metrics</h1>"
-            "<p>Prometheus metrics are available at <a href=\"/metrics\">/metrics</a>.</p>"
-            "</body></html>"
-        ).encode("utf-8")
+            b"<html><body><h1>ObservaAI Demo Metrics</h1>"
+            b'<p>Prometheus metrics are available at <a href="/metrics">/metrics</a>.</p>'
+            b"</body></html>"
+        )
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
