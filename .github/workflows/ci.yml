@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  observaai:
+    name: ObservaAI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e '.[dev]'
+      - run: ruff check observaai
+      - run: ruff format --check observaai
+      - run: mypy
+      - run: pytest -q
+
+  review-agent:
+    name: Review agent
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pr-review-rag-agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e '.[dev]'
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy
+      - run: pytest -q
+
+  autoresolve-api:
+    name: AutoResolve API
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: AutoResolve/core_api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen --python 3.12
+      - name: Lint (errors only)
+        run: uvx ruff check --select F,E9 api_server.py mcp_server.py src tests
+      - name: App imports and registers routes
+        run: uv run python -c "import api_server; assert len(api_server.app.routes) > 50"
+      - name: MCP server contract tests
+        run: uv run pytest tests/test_mcp_server.py -q
+      # tests/blackbox needs the full docker compose stack and a kind cluster;
+      # run it locally (see AutoResolve/README.md).
+
+  dashboard:
+    name: AutoResolve dashboard
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: AutoResolve/dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: AutoResolve/dashboard/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build

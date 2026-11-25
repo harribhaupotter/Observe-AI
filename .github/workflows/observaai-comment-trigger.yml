@@ -11,7 +11,11 @@ permissions:
 
 jobs:
   observaai-comment:
-    if: github.event.issue.pull_request
+    # Only people with write access may trigger Grafana provisioning: issue_comment
+    # runs with this repository's secrets, even on pull requests from forks.
+    if: >-
+      github.event.issue.pull_request &&
+      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -20,10 +24,10 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       - name: Install dependencies
-        run: python -m pip install --upgrade pip requests
+        run: python -m pip install requests
 
       - name: Run ObservaAI comment command
         env:

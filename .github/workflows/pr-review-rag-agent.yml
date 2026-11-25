@@ -42,14 +42,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m venv .venv
-          .venv/bin/pip install -e '.[dev]'
-
-      - name: Run lint, type checks, and tests
-        run: |
-          .venv/bin/ruff check .
-          .venv/bin/ruff format --check .
-          .venv/bin/mypy
-          .venv/bin/pytest -q
+          .venv/bin/pip install -e .
 
       - name: Determine AI review availability
         id: review_prereq
