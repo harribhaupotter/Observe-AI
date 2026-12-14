@@ -56,9 +56,9 @@ export function Layout() {
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-mark" aria-hidden>
-            AR
+            OA
           </span>
-          AutoResolve
+          Observe AI
         </div>
         <nav className="nav" aria-label="Main">
           {NAV.map(({ to, label, icon: Icon, end }) => (
