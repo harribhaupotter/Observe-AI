@@ -49,7 +49,7 @@ jobs:
 
       - name: Upload ObservaAI artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: observaai-artifacts-pr-${{ github.event.issue.number }}
           path: .observaai/artifacts
